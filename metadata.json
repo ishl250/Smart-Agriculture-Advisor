@@ -1,0 +1,5 @@
+{
+  "name": "Smart Advisor",
+  "description": "A multilingual AI-powered advisor for Rwandan farmers, providing crop management tips and real-time weather updates in Kinyarwanda and English.",
+  "requestFramePermissions": ["microphone", "geolocation"]
+}

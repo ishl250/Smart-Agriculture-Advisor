@@ -1,0 +1,157 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId} (Firebase Auth UID)
+    // Fields:
+    //   - uid: string (required) - UID of the user
+    //   - name: string (required) - User's full name
+    //   - email: string (required) - User's email address
+    //   - role: string (required, enum: ['farmer', 'admin', 'guest']) - User's role
+    //   - createdAt: timestamp (optional) - When the user profile was created
+    //
+    // Collection: users/{userId}/messages
+    // Document ID: {messageId}
+    // Fields:
+    //   - uid: string (required) - UID of the user who owns the message
+    //   - role: string (required, enum: ['user', 'model']) - Role of the message sender
+    //   - text: string (required) - The content of the message
+    //   - timestamp: number (required) - Unix timestamp of the message
+    //
+    // Collection: market_prices
+    // Document ID: {priceId}
+    // Fields:
+    //   - crop: string (required) - Name of the crop
+    //   - price: number (required) - Price value
+    //   - unit: string (required) - Unit (e.g., kg, bunch)
+    //   - region: string (required) - Region or market name
+    //   - trend: string (required, enum: ['up', 'down', 'stable']) - Price trend
+    //   - change: string (optional) - Percentage change
+    //   - updatedAt: number (required) - Unix timestamp of the last update
+    //
+    // Collection: crop_tips
+    // Document ID: {tipId}
+    // Fields:
+    //   - title: string (required) - Title of the tip
+    //   - content: string (required) - Detailed content of the tip
+    //   - category: string (required) - Category
+    //   - createdAt: number (required) - Unix timestamp of creation
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "ishimwejeanclaude088@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidString(field, min, max) {
+      return request.resource.data[field] is string && 
+             request.resource.data[field].size() >= min && 
+             request.resource.data[field].size() <= max;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasRequiredFields(['uid', 'name', 'email', 'role']) &&
+             hasOnlyAllowedFields(['uid', 'name', 'email', 'role', 'createdAt', 'hasCompletedOnboarding']) &&
+             data.uid == request.auth.uid &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             isValidEmail(data.email) &&
+             data.role in ['farmer', 'admin', 'guest'];
+    }
+
+    function isValidMessage(data, userId) {
+      return hasRequiredFields(['uid', 'role', 'text', 'timestamp']) &&
+             hasOnlyAllowedFields(['uid', 'role', 'text', 'timestamp', 'image']) &&
+             data.uid == userId &&
+             data.role in ['user', 'model'] &&
+             data.text is string && data.text.size() > 0 && data.text.size() < 5000 &&
+             data.timestamp is number &&
+             (!('image' in data) || (data.image is map && data.image.data is string && data.image.mimeType is string));
+    }
+
+    function isValidMarketPrice(data) {
+      return hasRequiredFields(['crop', 'price', 'unit', 'region', 'trend', 'updatedAt']) &&
+             hasOnlyAllowedFields(['crop', 'price', 'unit', 'region', 'trend', 'change', 'updatedAt']) &&
+             data.crop is string && data.crop.size() > 0 && data.crop.size() < 50 &&
+             data.price is number && data.price > 0 &&
+             data.unit is string && data.unit.size() > 0 && data.unit.size() < 20 &&
+             data.region is string && data.region.size() > 0 && data.region.size() < 50 &&
+             data.trend in ['up', 'down', 'stable'] &&
+             data.updatedAt is number;
+    }
+
+    function isValidCropTip(data) {
+      return hasRequiredFields(['title', 'content', 'category', 'createdAt']) &&
+             hasOnlyAllowedFields(['title', 'content', 'category', 'createdAt']) &&
+             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
+             data.content is string && data.content.size() > 0 && data.content.size() < 10000 &&
+             data.category is string && data.category.size() > 0 && data.category.size() < 50 &&
+             data.createdAt is number;
+    }
+
+    // ===============================================================
+    // Match Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isAuthenticated() && isValidUser(request.resource.data) && (request.resource.data.role != 'admin' || isAdmin());
+      allow update: if isAuthenticated() && isValidUser(request.resource.data) && (request.resource.data.role == resource.data.role || isAdmin());
+      
+      match /messages/{messageId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isValidMessage(request.resource.data, userId);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+    }
+
+    match /market_prices/{priceId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() && isValidMarketPrice(request.resource.data);
+    }
+
+    match /crop_tips/{tipId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() && isValidCropTip(request.resource.data);
+    }
+
+    // Default deny
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}
